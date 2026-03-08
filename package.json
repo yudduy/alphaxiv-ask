@@ -1,0 +1,26 @@
+{
+  "name": "alphaxiv-ask",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "MCP server for querying alphaXiv — AI-powered research answers grounded in academic papers",
+  "main": "index.js",
+  "bin": {
+    "alphaxiv-ask": "index.js"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "auth": "node auth.js"
+  },
+  "keywords": ["mcp", "alphaxiv", "research", "papers", "arxiv", "claude", "ai"],
+  "author": "Duy Nguyen",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yudduy/alphaxiv-ask.git"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "playwright": "^1.52.0",
+    "zod": "^3.25.0"
+  }
+}
