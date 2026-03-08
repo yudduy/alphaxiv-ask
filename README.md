@@ -1,8 +1,8 @@
 # alphaxiv-ask
 
-MCP server for querying [alphaXiv](https://alphaxiv.org) — get AI-powered research answers grounded in academic papers with citations.
+MCP server for querying [alphaXiv](https://alphaxiv.org).
 
-Like DeepWiki but for papers. Ask a research question, get a synthesized answer with real paper references.
+Like DeepWiki but for papers. Ask a research question, get a synthesized answer with real paper references. Ensure to fact check against your agent (alphaXiv can hallucinate but is great at certifying papers).
 
 ## Setup
 
