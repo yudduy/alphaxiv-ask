@@ -1,36 +1,66 @@
 # alphaxiv-ask
 
-MCP server for querying [alphaXiv](https://alphaxiv.org).
+CLI and MCP server for querying [alphaXiv](https://alphaxiv.org).
 
 Like DeepWiki but for papers. Ask a research question, get a synthesized answer with real paper references. Ensure to fact check against your agent (alphaXiv can hallucinate but is great at certifying papers).
 
-## Setup
+## Install
 
 ```bash
 git clone https://github.com/yudduy/alphaxiv-ask.git
 cd alphaxiv-ask
 npm install
+npm link   # makes alphaxiv, alphaxiv-auth, alphaxiv-mcp available globally
 ```
 
-### Authenticate
+## Auth
 
 One-time setup — opens a browser, you log into alphaXiv, credentials are saved locally:
 
 ```bash
-npm run auth
+alphaxiv-auth    # or: npm run auth
 ```
 
-This saves a `auth.json` file (gitignored) with your Clerk session. The server refreshes tokens automatically at runtime — no browser needed after this.
+This saves `auth.json` (gitignored) with your Clerk session. Tokens refresh automatically at runtime — no browser needed after this.
 
-### Add to Claude Code
+## CLI
+
+```bash
+# Ask a research question
+alphaxiv "What are current approaches for reward shaping in RLHF?"
+
+# Response styles: skeptical (default), concise, detailed, creative
+alphaxiv "Compare DPO and PPO for alignment" --style concise
+
+# Multi-turn conversation
+CONV=$(alphaxiv "What is GRPO?" --style detailed -o /tmp/grpo.md)
+alphaxiv "How does it compare to PPO?" --continue $CONV -o /tmp/grpo-vs-ppo.md
+
+# Write to file (stdout returns conversation ID for chaining)
+alphaxiv "Explain RLHF" -o output.md
+```
+
+## MCP Server
+
+Add to Claude Code:
 
 ```bash
 claude mcp add -s user alphaxiv-ask -- node /path/to/alphaxiv-ask/index.js
 ```
 
-Then restart Claude Code. Verify with `claude mcp list`.
+Or in MCP config:
 
-## Tool: `ask_alphaxiv`
+```json
+{
+  "mcpServers": {
+    "alphaxiv-ask": {
+      "command": "alphaxiv-mcp"
+    }
+  }
+}
+```
+
+### Tool: `ask_alphaxiv`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
@@ -55,7 +85,7 @@ alphaXiv returns **real paper IDs** but may **fabricate specific mechanisms** to
 
 - Node.js 18+
 - An [alphaXiv](https://alphaxiv.org) account (free)
-- Playwright (for one-time auth only)
+- Playwright (optional, for `alphaxiv-auth` only)
 
 ## License
 

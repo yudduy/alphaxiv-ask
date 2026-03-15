@@ -2,10 +2,12 @@
   "name": "alphaxiv-ask",
   "version": "1.0.0",
   "type": "module",
-  "description": "MCP server for querying alphaXiv — AI-powered research answers grounded in academic papers",
+  "description": "CLI and MCP server for querying alphaXiv — AI-powered research answers grounded in academic papers",
   "main": "index.js",
   "bin": {
-    "alphaxiv-ask": "index.js"
+    "alphaxiv": "cli.js",
+    "alphaxiv-mcp": "index.js",
+    "alphaxiv-auth": "auth.js"
   },
   "scripts": {
     "start": "node index.js",
@@ -18,9 +20,15 @@
     "type": "git",
     "url": "https://github.com/yudduy/alphaxiv-ask.git"
   },
+  "engines": {
+    "node": ">=18"
+  },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",
-    "playwright": "^1.52.0",
+    "undici": "^7.22.0",
     "zod": "^3.25.0"
+  },
+  "optionalDependencies": {
+    "playwright": "^1.52.0"
   }
 }

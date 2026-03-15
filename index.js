@@ -15,8 +15,16 @@ import { z } from 'zod';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { readFileSync, existsSync } from 'fs';
+import { Agent, fetch as undiciFetch } from 'undici';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+
+// undici agent with generous timeouts — alphaxiv's backend can take minutes
+const slowAgent = new Agent({
+  headersTimeout: 300_000,   // 5 min to receive response headers
+  bodyTimeout: 300_000,      // 5 min idle between body chunks
+  connectTimeout: 30_000,    // 30s to establish connection
+});
 const AUTH_PATH = resolve(__dirname, 'auth.json');
 
 // ── Auth ───────────────────────────────────────────────────────────
@@ -94,67 +102,109 @@ async function askAlphaXiv(question, style = 'skeptical', conversationId = null)
     style,
   };
 
-  const resp = await fetch('https://api.alphaxiv.org/assistant/v2/chat', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
-      Origin: 'https://www.alphaxiv.org',
-      Referer: 'https://www.alphaxiv.org/',
-    },
-    body: JSON.stringify(body),
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 300_000); // 5 min timeout — alphaxiv can be very slow
+
+  let resp;
+  try {
+    resp = await undiciFetch('https://api.alphaxiv.org/assistant/v2/chat', {
+      method: 'POST',
+      signal: controller.signal,
+      dispatcher: slowAgent,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+        Origin: 'https://www.alphaxiv.org',
+        Referer: 'https://www.alphaxiv.org/',
+      },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    clearTimeout(timeout);
+    if (err.name === 'AbortError') {
+      throw new Error('alphaXiv API timed out after 5 min. Try a shorter/simpler query.');
+    }
+    throw err;
+  }
 
   if (!resp.ok) {
+    clearTimeout(timeout);
     const text = await resp.text();
     throw new Error(`alphaXiv API error (${resp.status}): ${text.slice(0, 300)}`);
   }
 
-  // Parse SSE stream
+  // Conversation ID is in response headers, not SSE stream
+  const conversationIdOut = resp.headers.get('llm-chat-id') || conversationId;
+
+  // Parse SSE stream with line buffering and per-chunk idle timeout
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
   let fullText = '';
   let citations = [];
-  let conversationIdOut = conversationId;
+  let buffer = '';
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
+  try {
+    while (true) {
+      // Per-chunk idle timeout: abort if no data for 120s (alphaxiv does long paper searches)
+      const idleTimeout = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('Stream stalled — no data for 120s')), 120_000)
+      );
+      const { done, value } = await Promise.race([reader.read(), idleTimeout]);
+      if (done) break;
 
-    const chunk = decoder.decode(value, { stream: true });
-    const lines = chunk.split('\n');
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop(); // keep incomplete last line
 
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue;
-      const jsonStr = line.slice(6);
-      if (!jsonStr || jsonStr === '[DONE]') continue;
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        const jsonStr = line.slice(6);
+        if (!jsonStr || jsonStr === '[DONE]') continue;
 
-      try {
-        const event = JSON.parse(jsonStr);
+        try {
+          const event = JSON.parse(jsonStr);
 
-        if (event.type === 'delta_output_text') {
-          fullText += event.delta;
-        } else if (event.type === 'tool_result') {
-          // Paper search results — extract citations
-          if (event.name === 'full_text_papers_search' || event.name === 'agentic_paper_retrieval') {
-            const papers = event.result?.papers || [];
-            for (const p of papers) {
-              if (p.title && p.upid) {
-                citations.push({
-                  title: p.title,
-                  url: `https://alphaxiv.org/abs/${p.upid}`,
-                });
+          if (event.type === 'delta_output_text') {
+            fullText += event.delta;
+          } else if (event.type === 'error') {
+            // alphaxiv's LLM backend error — surface it
+            const errMsg = typeof event.error === 'string' ? event.error : JSON.stringify(event.error);
+            console.error(`[alphaxiv] Backend error: ${errMsg.slice(0, 200)}`);
+            throw new Error(`alphaXiv backend error: ${errMsg.slice(0, 200)}`);
+          } else if (event.type === 'tool_result') {
+            // Paper search results — extract citations
+            if (event.name === 'full_text_papers_search' || event.name === 'agentic_paper_retrieval') {
+              const papers = event.result?.papers || [];
+              for (const p of papers) {
+                if (p.title && p.upid) {
+                  citations.push({
+                    title: p.title,
+                    url: `https://alphaxiv.org/abs/${p.upid}`,
+                  });
+                }
               }
             }
           }
-        } else if (event.type === 'chat_id') {
-          conversationIdOut = event.id;
+        } catch {
+          // Skip unparseable lines
         }
-      } catch {
-        // Skip unparseable lines
       }
     }
+  } catch (err) {
+    // If we got some text before timeout/stall, return what we have
+    if (fullText.length > 0) {
+      console.error(`[alphaxiv] Stream interrupted (${err.message}) but got ${fullText.length} chars — returning partial`);
+    } else {
+      clearTimeout(timeout);
+      throw err;
+    }
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  if (!fullText.trim()) {
+    throw new Error('alphaXiv returned empty response. The query may be too complex — try breaking it into simpler questions.');
   }
 
   // Append citations if found
@@ -206,26 +256,33 @@ server.tool(
       ),
   },
   async ({ question, conversation_id, style }) => {
-    console.error(`[alphaxiv] Q: ${question.slice(0, 80)}... ${conversation_id ? `(continuing ${conversation_id.slice(0, 8)}...)` : '(new)'}`);
-    try {
-      const { text, conversationId } = await askAlphaXiv(question, style || 'skeptical', conversation_id || null);
-      console.error(`[alphaxiv] Response: ${text.length} chars, conversation: ${conversationId}`);
-      // Prepend conversation ID so caller can continue the thread
-      const output = conversationId
-        ? `<!-- conversation_id: ${conversationId} -->\n\n${text}`
-        : text;
-      return { content: [{ type: 'text', text: output }] };
-    } catch (err) {
-      console.error(`[alphaxiv] Error: ${err.message}`);
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `alphaXiv error: ${err.message}`,
-          },
-        ],
-        isError: true,
-      };
+    const maxRetries = 2;
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      console.error(`[alphaxiv] Q: ${question.slice(0, 80)}... attempt ${attempt}/${maxRetries} ${conversation_id ? `(continuing ${conversation_id.slice(0, 8)}...)` : '(new)'}`);
+      try {
+        const { text, conversationId } = await askAlphaXiv(question, style || 'skeptical', conversation_id || null);
+        console.error(`[alphaxiv] Response: ${text.length} chars, conversation: ${conversationId}`);
+        const output = conversationId
+          ? `<!-- conversation_id: ${conversationId} -->\n\n${text}`
+          : text;
+        return { content: [{ type: 'text', text: output }] };
+      } catch (err) {
+        console.error(`[alphaxiv] Attempt ${attempt} failed: ${err.message}`);
+        if (attempt < maxRetries) {
+          console.error(`[alphaxiv] Retrying in 2s...`);
+          await new Promise(r => setTimeout(r, 2000));
+          continue;
+        }
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `alphaXiv error (after ${maxRetries} attempts): ${err.message}`,
+            },
+          ],
+          isError: true,
+        };
+      }
     }
   }
 );
